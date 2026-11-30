@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/) and this 
   `embed()` pass, clone-once Phase 2 assembly. Identical texts now share
   bitwise-identical vectors (~1 of 4 embedded texts saved on pos/neg
   adjacency); chunk-aligned drop accounting unchanged.
+- Bumped `clap` (and `clap_derive`) from 4.6.7 to 4.6.9 (#196)
+- Bumped `filetime` from 0.2.29 to 0.2.30 (#197)
+- Bumped `proc-macro2` from 1.0.106 to 1.0.107 and `quote` from 1.0.45 to
+  1.0.47 (knock-ons from the `clap` bump)
 
 ## [0.32.0-alpha] - 2026-11-22
 
