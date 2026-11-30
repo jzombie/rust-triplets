@@ -1509,6 +1509,7 @@ This executes strictly **prior** to the training loop. The student model optimiz
 * **Interleaved Scheduling:** Balances execution proportionally across train/val splits to prevent temporal dataset skew.
 * **Circuit Breaker:** Enforces a hard pipeline halt if the inference or validation failure rate breaches 5% after the 10-batch warmup window, preventing silent dataset attrition.
 * **Interrupt Safety:** Traps `SIGINT` (Ctrl+C) to guarantee pending split buffers are persisted to disk before process termination.
+* **f32 Precision:** Embeddings are `f32` end to end — sampler (`Arc<[f32]>`), embedder trait (`Vec<Vec<f32>>`), SRD store (little-endian `f32`, `4 * dim` bytes per vector). No `f16`/`bf16`/`f64` path.
 
 ## Capabilities
 

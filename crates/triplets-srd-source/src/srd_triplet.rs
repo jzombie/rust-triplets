@@ -104,6 +104,11 @@ pub enum SrdRecord {
 ///
 /// Format: `[mode:1] [flags:1] [text_lens...] [embeddings...] [texts...]`
 ///
+/// Precision is hardcoded to `f32`: each vector occupies `dim * 4` bytes as
+/// little-endian `f32`s, and the decoder reads them back with
+/// `f32::from_le_bytes`. Quantized or `f64` embeddings are not supported
+/// without a format revision.
+///
 /// Flags: bit 0 = pos same as anchor, bit 1 = neg same as anchor.
 /// Only unique embeddings and texts are stored.
 pub fn encode_entry(record: &SrdRecord) -> Vec<u8> {

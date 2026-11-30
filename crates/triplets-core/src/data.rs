@@ -133,6 +133,9 @@ pub struct RecordSection {
     pub token_count: usize,
     /// Optional precomputed embedding for this section's text.
     ///
+    /// Precision is hardcoded to `f32` across the pipeline (sampler,
+    /// offline embedder, SRD codec): there is no `f16`/`bf16`/`f64` variant.
+    ///
     /// Populated by sources that already hold vectors (e.g. SRD stores);
     /// `None` for text-only sources. The sampler treats this as opaque
     /// payload: it is cloned by [`Arc`] into chunks materialized from this

@@ -168,8 +168,12 @@ pub trait BatchProvider: Send + Sync {
 /// Embedding callback — the training crate implements this to route embed
 /// calls to the remote teacher (or local model).
 ///
-/// Returns `Vec<Vec<f32>>` for simplicity; a future change could parameterise
-/// the element type, but would require a conversion at the storage boundary.
+/// Precision contract: **embeddings are `f32` end to end.** The sampler carries
+/// them as `Arc<[f32]>`, this trait exchanges `Vec<Vec<f32>>`, and the SRD
+/// store persists raw little-endian `f32` (`4 * dim` bytes per vector). There
+/// is no `f16`/`bf16`/`f64` path; changing precision means converting at every
+/// one of those boundaries (plus the SRD codec, which keys its layout off
+/// `size_of::<f32>()`).
 pub trait Embedder: Send + Sync {
     /// Embed a batch of texts. Returns vectors in the same order as input.
     fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
