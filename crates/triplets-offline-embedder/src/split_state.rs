@@ -2171,6 +2171,24 @@ mod tests {
             "cross-row alias must share vector"
         );
         assert_ne!(anchors[0], anchors[2]);
+
+        // Identity: each row's vector must be the embedding of its own
+        // text (char-sum ids: A=65, B=66, C=67, P1=129, P2=130), not just
+        // consistent with its duplicates — a rotated index table would
+        // pass the equality checks above but fail these.
+        assert_eq!(anchors[0], vec![65.0; 2], "row 0 anchor must embed A");
+        assert_eq!(anchors[2], vec![66.0; 2], "row 2 anchor must embed B");
+        assert_eq!(anchors[3], vec![67.0; 2], "row 3 anchor must embed C");
+        assert_eq!(
+            candidates[0],
+            vec![129.0; 2],
+            "row 0 candidate must embed P1"
+        );
+        assert_eq!(
+            candidates[1],
+            vec![130.0; 2],
+            "row 1 candidate must embed P2"
+        );
     }
 
     #[test]
