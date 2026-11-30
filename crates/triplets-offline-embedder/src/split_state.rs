@@ -199,116 +199,147 @@ impl<S: EmbedStore> SplitState<S> {
 
         match batch {
             SamplerBatch::Pairs(entries) => {
-                let mut all_anchor_vecs = Vec::with_capacity(entries.len());
-                let mut all_candidate_vecs: Vec<Option<Vec<f32>>> =
-                    Vec::with_capacity(entries.len());
+                /// Per-chunk embedding table: one vector per unique text plus
+                /// per-entry indices into it. Stored instead of an expanded
+                /// per-entry `Vec<Vec<f32>>` so duplicates cost an index, not
+                /// a 4*dim-byte clone, until Phase 2 assembly (where one clone
+                /// per pending entry is unavoidable: `PendingPair` owns its
+                /// `Vec<f32>` for the flush boundary).
+                struct ChunkTable {
+                    embs: Vec<Vec<f32>>,
+                    anchor_idxs: Vec<usize>,
+                    candidate_idxs: Vec<usize>,
+                }
+
                 let mut keep = vec![false; entries.len()];
+                // One slot per entry-chunk (`i / chunk_size`); `None` = chunk
+                // dropped due to embed/validation failure.
+                let mut tables: Vec<Option<ChunkTable>> = Vec::new();
                 let mut chunk_start = 0;
 
                 // Phase 1: Borrow and Embed (entries untouched)
                 for chunk in entries.chunks(chunk_size) {
                     let chunk_end = chunk_start + chunk.len();
 
-                    let anchor_refs: Vec<&str> =
-                        chunk.iter().map(|e| e.anchor_text.as_str()).collect();
-                    let anchor_vecs = match embedder.embed(&anchor_refs) {
-                        Ok(v) => match validate_embed_response(&v, chunk.len(), self.emb_dim) {
-                            Ok(()) => v,
-                            Err(_e) => {
-                                self.step_num += 1;
-                                self.dropped_batches += 1;
-                                self.total_batches += 1;
-                                self.dropped_samples += chunk.len() as u64;
-                                total_dropped += chunk.len() as u64;
-                                chunk_start = chunk_end;
-                                continue;
-                            }
-                        },
-                        Err(_e) => {
-                            self.step_num += 1;
-                            self.dropped_batches += 1;
-                            self.total_batches += 1;
-                            self.dropped_samples += chunk.len() as u64;
-                            total_dropped += chunk.len() as u64;
-                            chunk_start = chunk_end;
-                            continue;
-                        }
-                    };
+                    // Unify anchor and candidate deduplication into a single
+                    // O(1)-lookup text table so identical strings (repeated
+                    // anchors, repeated candidates, or an anchor that equals
+                    // another row's candidate) are embedded only once per
+                    // entry-chunk. Dedup stays scoped to the entry-chunk (not
+                    // the whole batch) so a failed embed drops exactly that
+                    // chunk and the keep/table alignment below holds.
+                    let mut text_to_idx: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::with_capacity(chunk.len() * 2);
+                    let mut unique_texts: Vec<&str> = Vec::new();
+                    let mut anchor_idxs: Vec<usize> = Vec::with_capacity(chunk.len());
+                    let mut candidate_idxs: Vec<usize> = Vec::with_capacity(chunk.len());
 
-                    // Embed candidates with dedup (reuse anchor embedding when same text)
-                    let mut candidate_indices = Vec::with_capacity(chunk.len());
-                    let mut unique_refs = Vec::new();
+                    // Intern each distinct text once (single hash per
+                    // lookup; hit returns the index, miss inserts it).
+                    fn intern<'t>(
+                        text_to_idx: &mut std::collections::HashMap<&'t str, usize>,
+                        unique_texts: &mut Vec<&'t str>,
+                        text: &'t str,
+                    ) -> usize {
+                        *text_to_idx.entry(text).or_insert_with(|| {
+                            let idx = unique_texts.len();
+                            unique_texts.push(text);
+                            idx
+                        })
+                    }
                     for entry in chunk {
-                        if entry.candidate_text == entry.anchor_text {
-                            candidate_indices.push(None);
+                        let a_idx = intern(
+                            &mut text_to_idx,
+                            &mut unique_texts,
+                            entry.anchor_text.as_str(),
+                        );
+                        anchor_idxs.push(a_idx);
+
+                        let c_idx = if entry.candidate_text == entry.anchor_text {
+                            a_idx
                         } else {
-                            candidate_indices.push(Some(unique_refs.len()));
-                            unique_refs.push(entry.candidate_text.as_str());
-                        }
+                            intern(
+                                &mut text_to_idx,
+                                &mut unique_texts,
+                                entry.candidate_text.as_str(),
+                            )
+                        };
+                        candidate_idxs.push(c_idx);
                     }
 
-                    let candidate_embs = if unique_refs.is_empty() {
-                        Vec::new()
-                    } else {
-                        match embedder.embed(&unique_refs) {
+                    // Single logical embed pass over the unified unique-text
+                    // table; the table itself is sliced to respect the
+                    // embedder's batch limit while counting this entry-chunk
+                    // as one step.
+                    let mut unique_embs: Vec<Vec<f32>> = Vec::with_capacity(unique_texts.len());
+                    let mut embed_failed = false;
+                    for text_chunk in unique_texts.chunks(chunk_size) {
+                        match embedder.embed(text_chunk) {
                             Ok(v) => {
-                                match validate_embed_response(&v, unique_refs.len(), self.emb_dim) {
-                                    Ok(()) => v,
+                                match validate_embed_response(&v, text_chunk.len(), self.emb_dim) {
+                                    Ok(()) => unique_embs.extend(v),
                                     Err(_e) => {
-                                        self.step_num += 1;
-                                        self.dropped_batches += 1;
-                                        self.total_batches += 1;
-                                        self.dropped_samples += chunk.len() as u64;
-                                        total_dropped += chunk.len() as u64;
-                                        chunk_start = chunk_end;
-                                        continue;
+                                        embed_failed = true;
+                                        break;
                                     }
                                 }
                             }
                             Err(_e) => {
-                                self.step_num += 1;
-                                self.dropped_batches += 1;
-                                self.total_batches += 1;
-                                self.dropped_samples += chunk.len() as u64;
-                                total_dropped += chunk.len() as u64;
-                                chunk_start = chunk_end;
-                                continue;
+                                embed_failed = true;
+                                break;
                             }
                         }
-                    };
+                    }
+
+                    if embed_failed {
+                        self.step_num += 1;
+                        self.dropped_batches += 1;
+                        self.total_batches += 1;
+                        self.dropped_samples += chunk.len() as u64;
+                        total_dropped += chunk.len() as u64;
+                        tables.push(None);
+                        chunk_start = chunk_end;
+                        continue;
+                    }
 
                     self.step_num += 1;
                     self.total_batches += 1;
                     total_processed += chunk.len() as u64;
 
-                    // Resolve candidate options (push None for identical, Some for unique)
-                    for idx in candidate_indices.iter().take(chunk.len()) {
-                        all_candidate_vecs.push(idx.map(|i| candidate_embs[i].clone()));
-                    }
-
-                    // Consume anchor_vecs exactly once
-                    all_anchor_vecs.extend(anchor_vecs);
+                    tables.push(Some(ChunkTable {
+                        embs: unique_embs,
+                        anchor_idxs,
+                        candidate_idxs,
+                    }));
 
                     keep[chunk_start..chunk_end].fill(true);
                     chunk_start = chunk_end;
                 }
 
-                // Phase 2: Consume and Assemble (zero-copy string moves)
-                let mut vec_iter = all_anchor_vecs.into_iter().zip(all_candidate_vecs);
-
+                // Phase 2: Consume and Assemble (zero-copy string moves).
+                // Each owned `PendingPair` buffer is cloned once from the
+                // per-chunk table here — including when the candidate dedups
+                // to its anchor (`candidate_idxs == anchor_idxs`), which
+                // indexes the same table vector twice and still needs two
+                // owned `Vec<f32>` buffers. (Storing `Arc<[f32]>` in
+                // `PendingPair` would remove the second copy; not done here.)
                 for (i, entry) in entries.into_iter().enumerate() {
                     if !keep[i] {
                         continue;
                     }
 
-                    let (a_vec, c_vec_opt) = vec_iter.next().expect("sync error in Phase 2");
-                    let final_c_vec = c_vec_opt.unwrap_or_else(|| a_vec.clone());
+                    let table = tables[i / chunk_size]
+                        .as_ref()
+                        .expect("sync error in Phase 2: kept entry without table");
+                    let local = i % chunk_size;
+                    let anchor_vec = table.embs[table.anchor_idxs[local]].clone();
+                    let candidate_vec = table.embs[table.candidate_idxs[local]].clone();
 
                     self.pending.push_pair(PendingPair {
                         anchor_text: entry.anchor_text,
-                        anchor_vec: a_vec,
+                        anchor_vec,
                         candidate_text: entry.candidate_text,
-                        candidate_vec: final_c_vec,
+                        candidate_vec,
                         label: entry.label,
                     });
                 }
@@ -1253,9 +1284,6 @@ mod tests {
             let pos_text = format!("p{}", i + 1);
             let expected_anchor_id: f32 = anchor_text.chars().map(|c| c as u32 as f32).sum();
             let expected_pos_id: f32 = pos_text.chars().map(|c| c as u32 as f32).sum();
-            // vec[1] = chunk-local position (embed_batch=2, so resets every 2)
-            let chunk_local_pos = (i % 2) as f32;
-
             assert_eq!(
                 pending_pair_anchor_texts(&state)[i],
                 anchor_text,
@@ -1267,11 +1295,6 @@ mod tests {
                 "anchor vector text_id mismatch at index {i}"
             );
             assert_eq!(
-                pending_pair_anchor_vecs(&state)[i][1],
-                chunk_local_pos,
-                "anchor vector position mismatch at index {i}"
-            );
-            assert_eq!(
                 pending_pair_candidate_texts(&state)[i],
                 pos_text,
                 "pos text mismatch at index {i}"
@@ -1280,11 +1303,6 @@ mod tests {
                 pending_pair_candidate_vecs(&state)[i][0],
                 expected_pos_id,
                 "pos vector text_id mismatch at index {i}"
-            );
-            assert_eq!(
-                pending_pair_candidate_vecs(&state)[i][1],
-                chunk_local_pos,
-                "pos vector position mismatch at index {i}"
             );
         }
     }
@@ -2072,6 +2090,168 @@ mod tests {
         // Texts should be moved, not cloned
         assert_eq!(pending_pair_anchor_texts(&state), vec!["same"]);
         assert_eq!(pending_pair_candidate_texts(&state), vec!["same"]);
+    }
+
+    #[test]
+    fn step_pair_unified_dedup_reduces_embed_inputs() {
+        // One chunk, 4 entries / 8 text slots but only 5 distinct texts:
+        // repeated anchor ("A"), repeated candidate ("P1"), and a
+        // candidate ("A") matching another row's anchor.
+        struct CountingEmbedder {
+            dim: usize,
+            calls: std::sync::Mutex<Vec<Vec<String>>>,
+        }
+        impl Embedder for CountingEmbedder {
+            fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(texts.iter().map(|t| t.to_string()).collect());
+                Ok(texts
+                    .iter()
+                    .map(|t| {
+                        let id: f32 = t.chars().map(|c| c as u32 as f32).sum();
+                        vec![id; self.dim]
+                    })
+                    .collect())
+            }
+        }
+
+        let store = MockStore::new();
+        let mut state = make_state(store, EmbedMode::Pair, 2);
+        let embedder = CountingEmbedder {
+            dim: 2,
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        // embed_batch=10: single entry-chunk, single logical pass.
+        let config = SchedulerConfig::new(4, 10, 2, 100);
+
+        let batch = SamplerBatch::Pairs(vec![
+            PairEntry {
+                anchor_text: "A".into(),
+                candidate_text: "P1".into(),
+                label: PairLabel::Positive,
+            },
+            PairEntry {
+                anchor_text: "A".into(),
+                candidate_text: "P2".into(),
+                label: PairLabel::Negative,
+            },
+            PairEntry {
+                anchor_text: "B".into(),
+                candidate_text: "P1".into(),
+                label: PairLabel::Positive,
+            },
+            PairEntry {
+                anchor_text: "C".into(),
+                candidate_text: "A".into(),
+                label: PairLabel::Negative,
+            },
+        ]);
+
+        let result = state.step(batch, &embedder, &config).unwrap();
+        assert_eq!(result.samples_processed, 4);
+        assert_eq!(state.pending_len(), 4);
+
+        // 8 slots collapsed to 5 unique texts in exactly one embed call.
+        let calls = embedder.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "expected one embed call, got {calls:?}");
+        assert_eq!(calls[0].len(), 5, "expected 5 unique texts, got {calls:?}");
+
+        // Same text -> same vector, across rows and across roles.
+        let anchors = pending_pair_anchor_vecs(&state);
+        let candidates = pending_pair_candidate_vecs(&state);
+        assert_eq!(anchors[0], anchors[1], "dup anchor must share vector");
+        assert_eq!(
+            candidates[0], candidates[2],
+            "dup candidate must share vector"
+        );
+        assert_eq!(
+            candidates[3], anchors[0],
+            "cross-row alias must share vector"
+        );
+        assert_ne!(anchors[0], anchors[2]);
+
+        // Identity: each row's vector must be the embedding of its own
+        // text (char-sum ids: A=65, B=66, C=67, P1=129, P2=130), not just
+        // consistent with its duplicates — a rotated index table would
+        // pass the equality checks above but fail these.
+        assert_eq!(anchors[0], vec![65.0; 2], "row 0 anchor must embed A");
+        assert_eq!(anchors[2], vec![66.0; 2], "row 2 anchor must embed B");
+        assert_eq!(anchors[3], vec![67.0; 2], "row 3 anchor must embed C");
+        assert_eq!(
+            candidates[0],
+            vec![129.0; 2],
+            "row 0 candidate must embed P1"
+        );
+        assert_eq!(
+            candidates[1],
+            vec![130.0; 2],
+            "row 1 candidate must embed P2"
+        );
+    }
+
+    #[test]
+    fn step_pair_sub_chunk_failure_drops_entry_chunk() {
+        // unique_texts (4) > embed_batch (2): the table is embedded in two
+        // sub-chunks. Failing the second sub-chunk drops the whole
+        // entry-chunk; the next entry-chunk still assembles cleanly.
+        struct FailSecondSubChunkEmbedder {
+            call_count: std::sync::atomic::AtomicUsize,
+        }
+        impl Embedder for FailSecondSubChunkEmbedder {
+            fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+                let call = self
+                    .call_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if call == 1 {
+                    return Err(SchedulerError::Msg("sub-chunk failure".into()));
+                }
+                Ok(texts.iter().map(|_| vec![1.0; 4]).collect())
+            }
+        }
+
+        let store = MockStore::new();
+        let mut state = make_state(store, EmbedMode::Pair, 4);
+        let embedder = FailSecondSubChunkEmbedder {
+            call_count: std::sync::atomic::AtomicUsize::new(0),
+        };
+        // 4 entries, embed_batch=2 -> 2 entry-chunks of 2; each chunk has 4
+        // unique texts -> 2 sub-chunk embed calls.
+        let config = SchedulerConfig::new(4, 2, 4, 100);
+
+        let batch = SamplerBatch::Pairs(vec![
+            PairEntry {
+                anchor_text: "a0".into(),
+                candidate_text: "p0".into(),
+                label: PairLabel::Positive,
+            },
+            PairEntry {
+                anchor_text: "a1".into(),
+                candidate_text: "p1".into(),
+                label: PairLabel::Positive,
+            },
+            PairEntry {
+                anchor_text: "a2".into(),
+                candidate_text: "p2".into(),
+                label: PairLabel::Positive,
+            },
+            PairEntry {
+                anchor_text: "a3".into(),
+                candidate_text: "p3".into(),
+                label: PairLabel::Positive,
+            },
+        ]);
+
+        let result = state.step(batch, &embedder, &config).unwrap();
+        assert_eq!(result.samples_processed, 2);
+        assert_eq!(result.samples_dropped, 2);
+        assert_eq!(state.dropped_batches, 1);
+        assert_eq!(state.dropped_samples, 2);
+        assert_eq!(state.pending_len(), 2);
+        // Only the second entry-chunk survived; Phase 2 stayed aligned.
+        assert_eq!(pending_pair_anchor_texts(&state), vec!["a2", "a3"]);
+        assert_eq!(pending_pair_candidate_texts(&state), vec!["p2", "p3"]);
     }
 
     #[test]
