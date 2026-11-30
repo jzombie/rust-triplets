@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
  (or is loosely based on) Semantic Versioning.
 
+## [0.33.0-alpha] - 2026-11-30
+
+### Added
+
+- **Documented the `f32` embedding precision contract** (`Embedder` trait,
+  `RecordSection.embedding`, SRD `encode_entry`, README): embeddings are
+  `f32` end to end, with no `f16`/`bf16`/`f64` path.
+- Pair-mode step tests for unified dedup (input counts, cross-row aliasing)
+  and sub-chunk failure alignment.
+
+### Changed
+
+- **Unified within-chunk anchor+candidate dedup in pair-mode `step`.** One
+  `HashMap`-interned unique-text table per entry-chunk, one logical
+  `embed()` pass, clone-once Phase 2 assembly. Identical texts now share
+  bitwise-identical vectors (~1 of 4 embedded texts saved on pos/neg
+  adjacency); chunk-aligned drop accounting unchanged.
+
 ## [0.32.0-alpha] - 2026-11-22
 
 ### Added

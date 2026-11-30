@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "triplets"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "bitcode",
  "bm25",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-core"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "bitcode",
  "bm25",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-debug"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "cache-manager",
  "clap",
@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-hf-source"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "cache-manager",
  "filetime",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-offline-embedder"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "simd-r-drive",
  "tempfile",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-parquet-source"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "cache-manager",
  "flate2",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "triplets-srd-source"
-version = "0.32.0-alpha"
+version = "0.33.0-alpha"
 dependencies = [
  "jiff",
  "simd-r-drive",
