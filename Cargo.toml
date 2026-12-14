@@ -71,7 +71,7 @@ triplets-debug = { path = "crates/triplets-debug", version = "0.33.0-alpha" }
 triplets-hf-source = { path = "crates/triplets-hf-source", version = "0.33.0-alpha" }
 triplets-parquet-source = { path = "crates/triplets-parquet-source", version = "0.33.0-alpha" }
 triplets-srd-source = { path = "crates/triplets-srd-source", version = "0.33.0-alpha" }
-walkdir = "2.5.0"
+walkdir = "3.0.0"
 
 [workspace.lints.cargo]
 # Fail the build on unused workspace dependencies instead of just warning.
